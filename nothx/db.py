@@ -385,12 +385,22 @@ def get_all_senders(status_filter: str | None = None, sort_by: str = "last_seen"
             query += " WHERE status = ?"
             params.append(status_filter)
 
-        sort_map = {
+        # Whitelist valid sort options to prevent SQL injection
+        valid_sort_options = {
             "emails": "total_emails DESC",
             "domain": "domain ASC",
             "last_seen": "last_seen DESC",
         }
-        order = sort_map.get(sort_by, "last_seen DESC")
+        
+        if sort_by not in valid_sort_options:
+            # Log potential security issue and use default
+            logger.warning(
+                "Invalid sort_by value '%s' provided, using default 'last_seen'", 
+                sort_by
+            )
+            sort_by = "last_seen"
+        
+        order = valid_sort_options[sort_by]
         query += f" ORDER BY {order}"
 
         rows = conn.execute(query, params).fetchall()
