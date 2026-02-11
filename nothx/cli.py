@@ -2098,6 +2098,76 @@ def update(check: bool):
             f"{_L} [info]pip install --upgrade git+https://github.com/nothx/nothx.git[/info]"
         )
 
+@main.command()
+@click.option("--days", "-d", default=30, help="Number of days to analyze (default: 30)")
+@click.option("--export", "-e", type=click.Path(), help="Export report to file (supports .json/.html)")
+@click.option("--sender", "-s", help="Get detailed insights for a specific sender")
+def analytics(days: int, export: str | None, sender: str | None):
+    """View email analytics and insights.
+    
+    Shows comprehensive statistics about your email patterns,
+    unsubscribe success rates, and sender behavior.
+    """
+    from .analytics import Analytics, get_sender_insights
+    
+    db.init_db()
+    analytics_engine = Analytics()
+    
+    if sender:
+        # Show detailed insights for a specific sender
+        insights = get_sender_insights(sender)
+        if not insights:
+            console.print(f"[error]No data found for sender: {sender}[/error]")
+            return
+        
+        # Display sender insights
+        console.print(f"\n[bold]📊 Insights for {sender}[/bold]\n")
+        
+        # Status and volume
+        status_style = {
+            "unsubscribed": "green",
+            "blocked": "red", 
+            "kept": "blue",
+            "pending": "yellow"
+        }.get(insights['status'].lower(), "white")
+        
+        console.print(f"[bold]Status:[/bold] [{status_style}]{insights['status']}[/{status_style}]")
+        console.print(f"[bold]Total Emails:[/bold] {insights['total_emails']:,}")
+        console.print(f"[bold]Read Emails:[/bold] {insights['seen_emails']:,}")
+        console.print(f"[bold]Active for:[/bold] {insights['days_active']} days")
+        console.print(f"[bold]Email Frequency:[/bold] {insights['emails_per_day']:.1f} per day")
+        console.print(f"[bold]Has Unsubscribe Link:[/bold] {'Yes' if insights['has_unsubscribe_link'] else 'No'}")
+        
+        # Unsubscribe attempts
+        if insights['unsubscribe_attempts'] > 0:
+            console.print(f"\n[bold]Unsubscribe Attempts:[/bold] {insights['unsubscribe_attempts']}")
+            console.print(f"[bold]Success Rate:[/bold] {insights['unsubscribe_success_rate']:.0f}%")
+            
+            if insights['recent_attempts']:
+                console.print("\n[bold]Recent Attempts:[/bold]")
+                for attempt in insights['recent_attempts']:
+                    status = "[green]✓[/green]" if attempt['success'] else "[red]✗[/red]"
+                    method = attempt['method'] or "unknown"
+                    error = f" - {attempt['error'][:50]}" if attempt.get('error') else ""
+                    console.print(f"  {status} {attempt['timestamp'][:10]} via {method}{error}")
+        
+    elif export:
+        # Export analytics report
+        from pathlib import Path
+        export_path = Path(export)
+        
+        # Determine format from extension
+        if export_path.suffix.lower() == '.html':
+            analytics_engine.generate_report(export_path, days=days, format='html')
+        elif export_path.suffix.lower() == '.json':
+            analytics_engine.generate_report(export_path, days=days, format='json')
+        else:
+            console.print("[error]Unsupported format. Use .html or .json extension.[/error]")
+            return
+    else:
+        # Show interactive dashboard
+        analytics_engine.print_dashboard(days=days)
+
 
 # Command aliases for power users
 main.add_command(run, name="r")
