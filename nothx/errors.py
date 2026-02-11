@@ -2,6 +2,7 @@
 
 import functools
 import logging
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -234,7 +235,7 @@ def validate_confidence(confidence: float, context: str = "") -> float:
 
 @dataclass
 class RateLimiter:
-    """Simple token bucket rate limiter.
+    """Thread-safe token bucket rate limiter.
 
     Args:
         requests_per_second: Maximum requests per second (default: 1.0)
@@ -245,11 +246,13 @@ class RateLimiter:
     burst_size: int = 5
     _tokens: float = field(default=0.0, init=False, repr=False)
     _last_update: float = field(default=0.0, init=False, repr=False)
+    _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
 
     def __post_init__(self):
         """Initialize tokens to burst size."""
-        self._tokens = float(self.burst_size)
-        self._last_update = time.time()
+        with self._lock:
+            self._tokens = float(self.burst_size)
+            self._last_update = time.time()
 
     def acquire(self, timeout: float = 30.0) -> bool:
         """Acquire a token, waiting if necessary.
@@ -263,6 +266,38 @@ class RateLimiter:
         start_time = time.time()
 
         while True:
+            with self._lock:
+                # Refill tokens based on elapsed time
+                now = time.time()
+                elapsed = now - self._last_update
+                self._tokens = min(
+                    self.burst_size,
+                    self._tokens + elapsed * self.requests_per_second,
+                )
+                self._last_update = now
+
+                if self._tokens >= 1.0:
+                    self._tokens -= 1.0
+                    return True
+
+                # Calculate wait time while holding lock
+                tokens_needed = 1.0 - self._tokens
+                wait_time = min(0.1, tokens_needed / self.requests_per_second)
+
+            # Check timeout (outside of lock)
+            if time.time() - start_time >= timeout:
+                return False
+
+            # Wait before retrying (outside of lock to avoid blocking other threads)
+            time.sleep(wait_time)
+
+    def try_acquire(self) -> bool:
+        """Try to acquire a token without waiting.
+
+        Returns:
+            True if token acquired, False otherwise
+        """
+        with self._lock:
             # Refill tokens based on elapsed time
             now = time.time()
             elapsed = now - self._last_update
@@ -275,33 +310,7 @@ class RateLimiter:
             if self._tokens >= 1.0:
                 self._tokens -= 1.0
                 return True
-
-            # Check timeout
-            if time.time() - start_time >= timeout:
-                return False
-
-            # Wait a bit before retrying
-            time.sleep(min(0.1, (1.0 - self._tokens) / self.requests_per_second))
-
-    def try_acquire(self) -> bool:
-        """Try to acquire a token without waiting.
-
-        Returns:
-            True if token acquired, False otherwise
-        """
-        # Refill tokens based on elapsed time
-        now = time.time()
-        elapsed = now - self._last_update
-        self._tokens = min(
-            self.burst_size,
-            self._tokens + elapsed * self.requests_per_second,
-        )
-        self._last_update = now
-
-        if self._tokens >= 1.0:
-            self._tokens -= 1.0
-            return True
-        return False
+            return False
 
 
 def safe_truncate(text: str, max_length: int, suffix: str = "...") -> str:
