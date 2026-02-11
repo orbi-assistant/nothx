@@ -1,8 +1,10 @@
 """Unsubscribe execution for nothx."""
 
 import fnmatch
+import ipaddress
 import logging
 import smtplib
+import socket
 import urllib.parse
 import urllib.request
 from email.mime.text import MIMEText
@@ -37,6 +39,78 @@ REQUEST_TIMEOUT = 30
 # Default: 2 requests per second, burst of 5
 # This prevents overwhelming mail servers and getting blocked
 _http_rate_limiter = RateLimiter(requests_per_second=2.0, burst_size=5)
+
+
+def _is_safe_url(url: str) -> bool:
+    """Validate URL to prevent SSRF attacks.
+    
+    Returns True only if the URL is safe to access.
+    Blocks:
+    - Non-HTTP(S) protocols
+    - Private IP addresses (10.x.x.x, 172.16-31.x.x, 192.168.x.x)
+    - Loopback addresses (127.x.x.x, localhost)
+    - Link-local addresses (169.254.x.x)
+    - Reserved/special addresses
+    """
+    try:
+        parsed = urllib.parse.urlparse(url)
+        
+        # Only allow HTTP(S)
+        if parsed.scheme not in ('http', 'https'):
+            return False
+            
+        # Extract hostname
+        hostname = parsed.hostname
+        if not hostname:
+            return False
+            
+        # Block localhost references
+        if hostname.lower() in ('localhost', 'localhost.localdomain'):
+            return False
+            
+        # Try to resolve hostname to IP
+        try:
+            # Get the first IP address for the hostname
+            ip_str = socket.gethostbyname(hostname)
+            ip = ipaddress.ip_address(ip_str)
+            
+            # Block private networks
+            if ip.is_private:
+                return False
+                
+            # Block loopback
+            if ip.is_loopback:
+                return False
+                
+            # Block link-local
+            if ip.is_link_local:
+                return False
+                
+            # Block multicast
+            if ip.is_multicast:
+                return False
+                
+            # Block reserved addresses
+            if ip.is_reserved:
+                return False
+                
+            # For IPv4, explicitly block some additional ranges
+            if isinstance(ip, ipaddress.IPv4Address):
+                # Block 0.0.0.0/8 (current network)
+                if ip.packed[0] == 0:
+                    return False
+                    
+        except (socket.gaierror, socket.herror):
+            # If we can't resolve the hostname, it might be intentionally
+            # unresolvable or a temporary DNS issue. For safety, block it.
+            return False
+            
+        return True
+        
+    except Exception as e:
+        # Any parsing or validation error means the URL is unsafe
+        logger.debug("URL validation error for %s: %s", url, e)
+        return False
 
 
 def _is_protected_domain(domain: str, safety_config) -> bool:
@@ -94,6 +168,15 @@ def unsubscribe(
 
 def _execute_one_click(url: str) -> UnsubResult:
     """Execute RFC 8058 one-click unsubscribe (POST request)."""
+    # Validate URL to prevent SSRF attacks
+    if not _is_safe_url(url):
+        logger.warning("Unsafe URL blocked for unsubscribe: %s", url)
+        return UnsubResult(
+            success=False,
+            method=UnsubMethod.ONE_CLICK,
+            error="URL validation failed - potentially unsafe URL",
+        )
+    
     # Apply rate limiting to prevent overwhelming servers
     if not _http_rate_limiter.acquire(timeout=30.0):
         logger.warning("Rate limit timeout for one-click unsubscribe to %s", url)
@@ -146,6 +229,15 @@ def _execute_one_click(url: str) -> UnsubResult:
 
 def _execute_get(url: str) -> UnsubResult:
     """Execute GET request to unsubscribe URL."""
+    # Validate URL to prevent SSRF attacks
+    if not _is_safe_url(url):
+        logger.warning("Unsafe URL blocked for unsubscribe: %s", url)
+        return UnsubResult(
+            success=False,
+            method=UnsubMethod.GET,
+            error="URL validation failed - potentially unsafe URL",
+        )
+    
     # Apply rate limiting to prevent overwhelming servers
     if not _http_rate_limiter.acquire(timeout=30.0):
         logger.warning("Rate limit timeout for GET unsubscribe to %s", url)
