@@ -64,22 +64,47 @@ class EmailHeader:
         Returns the domain part of the email address, or 'unknown' if invalid.
         """
         try:
-            if "<" in self.sender:
-                email = self.sender.split("<")[1].rstrip(">")
+            # Extract email from display name format: "Name <email@domain.com>"
+            if "<" in self.sender and ">" in self.sender:
+                start = self.sender.find("<")
+                end = self.sender.find(">", start)
+                if start < end:
+                    email = self.sender[start + 1:end].strip()
+                else:
+                    return "unknown"
             else:
-                email = self.sender
+                email = self.sender.strip()
 
-            if "@" not in email:
+            # Validate email format
+            if not email or email.count("@") != 1:
                 return "unknown"
 
-            domain = email.split("@")[-1].lower().strip()
+            local_part, domain = email.rsplit("@", 1)
+            domain = domain.lower().strip()
 
-            # Basic validation: domain must have at least one dot and no spaces
-            if not domain or " " in domain or "." not in domain:
+            # Validate domain format
+            # - Must not be empty
+            # - Must contain at least one dot
+            # - Must not start or end with dot
+            # - Must not contain consecutive dots
+            # - Must not contain spaces or invalid characters
+            if (
+                not domain
+                or "." not in domain
+                or domain.startswith(".")
+                or domain.endswith(".")
+                or ".." in domain
+                or " " in domain
+                or any(c in domain for c in "<>()[]\\,;:\"")
+            ):
+                return "unknown"
+
+            # Basic length validation (domain names have limits)
+            if len(domain) > 253 or any(len(part) > 63 for part in domain.split(".")):
                 return "unknown"
 
             return domain
-        except (IndexError, AttributeError):
+        except (IndexError, AttributeError, ValueError):
             return "unknown"
 
     @property
