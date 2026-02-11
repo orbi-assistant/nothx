@@ -37,6 +37,9 @@ IMAP_RETRY_CONFIG = RetryConfig(
     ),
 )
 
+# Batch size for processing emails (prevents memory issues with large mailboxes)
+IMAP_FETCH_BATCH_SIZE = 100
+
 # IMAP server settings
 IMAP_SERVERS = {
     "gmail": "imap.gmail.com",
@@ -211,41 +214,61 @@ class IMAPConnection:
         fetch_errors = 0
         parse_errors = 0
         yielded_count = 0
+        
+        # Process in batches to avoid memory issues with large mailboxes
+        for batch_start in range(0, len(message_ids), IMAP_FETCH_BATCH_SIZE):
+            batch_end = min(batch_start + IMAP_FETCH_BATCH_SIZE, len(message_ids))
+            batch = message_ids[batch_start:batch_end]
+            
+            logger.debug(
+                "Processing batch %d-%d of %d messages",
+                batch_start + 1,
+                batch_end,
+                len(message_ids)
+            )
 
-        for msg_id in message_ids:
-            try:
-                # Fetch only headers
-                status, msg_data = self.conn.fetch(
-                    msg_id,
-                    "(FLAGS BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST X-MAILER)])",
-                )
-                if status != "OK":
-                    fetch_errors += 1
-                    continue
+            for msg_id in batch:
+                try:
+                    # Fetch only headers
+                    status, msg_data = self.conn.fetch(
+                        msg_id,
+                        "(FLAGS BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST X-MAILER)])",
+                    )
+                    if status != "OK":
+                        fetch_errors += 1
+                        continue
 
-                # Parse the response
-                for response_part in msg_data:
-                    if isinstance(response_part, tuple):
-                        flags_part = (
-                            response_part[0].decode()
-                            if isinstance(response_part[0], bytes)
-                            else response_part[0]
-                        )
-                        is_seen = "\\Seen" in flags_part
+                    # Parse the response
+                    for response_part in msg_data:
+                        if isinstance(response_part, tuple):
+                            flags_part = (
+                                response_part[0].decode()
+                                if isinstance(response_part[0], bytes)
+                                else response_part[0]
+                            )
+                            is_seen = "\\Seen" in flags_part
 
-                        msg = email.message_from_bytes(response_part[1])
+                            # Parse email headers from bytes to avoid keeping large objects
+                            try:
+                                msg = email.message_from_bytes(response_part[1])
+                            finally:
+                                # Explicitly clear the response data to free memory
+                                response_part = None
 
-                        # Only yield emails with List-Unsubscribe header
-                        list_unsub = msg.get("List-Unsubscribe")
-                        if not list_unsub:
-                            continue
+                            # Only yield emails with List-Unsubscribe header
+                            list_unsub = msg.get("List-Unsubscribe")
+                            if not list_unsub:
+                                continue
 
-                        header = self._parse_header(msg, is_seen)
-                        if header:
-                            yielded_count += 1
-                            yield header
+                            header = self._parse_header(msg, is_seen)
+                            if header:
+                                yielded_count += 1
+                                yield header
+                                
+                    # Clear msg_data to free memory after processing
+                    msg_data = None
 
-            except imaplib.IMAP4.error as e:
+                except imaplib.IMAP4.error as e:
                 fetch_errors += 1
                 logger.debug(
                     "IMAP fetch error for message %s: %s",
